@@ -1,0 +1,24 @@
+name: BilingualReader
+options:
+  bundleIdPrefix: com.bilingualreader
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  BilingualReader:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Web
+        type: folder
+    info:
+      path: Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bilingualreader.app
+        PRODUCT_NAME: BilingualReader
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

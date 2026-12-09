@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>双语听力阅读</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ios-app">
+    <!-- 顶部精简导航栏 -->
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <button id="docsDrawerBtn" class="icon-pill" type="button" aria-label="文档列表">
+          <span>📚</span>
+          <span id="currentDocTitle" class="doc-title-text">选择文档</span>
+        </button>
+      </div>
+
+      <div class="top-bar-actions">
+        <button id="importBtn" class="icon-btn" type="button" title="导入 .txt / .md / .docx">＋</button>
+        <input id="fileInput" type="file" accept=".txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden />
+        <button id="editBtn" class="icon-btn hidden" type="button" title="暂停时修改文档">✏️</button>
+        <button id="exportBtn" class="icon-btn hidden" type="button" title="导出文档">📤</button>
+        <button id="vocabBtn" class="icon-pill" type="button" title="单词复习本">
+          <span>📖</span>
+          <span id="vocabCountBadge">0</span>
+        </button>
+        <button id="settingsBtn" class="icon-btn" type="button" title="音色设置">⚙</button>
+      </div>
+    </header>
+
+    <!-- 进度、同步状态与睡眠定时提示条 -->
+    <div class="status-strip">
+      <span id="statusText" class="status-text">点击“选择文档”或右上角 ＋ 导入 .txt / .md / .docx</span>
+      <div class="status-right">
+        <button id="sleepTimerBtn" class="timer-pill" type="button" title="睡眠定时停止">
+          <span id="sleepTimerLabel">🌙 定时</span>
+        </button>
+        <span id="progressBadge" class="progress-badge hidden">0 / 0</span>
+      </div>
+    </div>
+
+    <!-- 中间大面积自然阅读区（含居中定位引导线） -->
+    <main id="readerContainer" class="reader-container">
+      <div id="centerGuide" class="center-guide hidden" aria-hidden="true"></div>
+
+      <div id="emptyState" class="empty-state">
+        <div class="empty-icon">🎧</div>
+        <h2>双语听力阅读</h2>
+        <p>支持导入 <code>.txt</code>、<code>.md</code>、Word <code>.docx</code>，锁屏后台连播、耳机线控。</p>
+        <p class="empty-tip">上下滑动将想听的句子移到屏幕中间（淡蓝高亮）即可直接开读；暂停时轻触英文单词可查有道解析，点 ✏️ 可直接改笔记并同步原文件。</p>
+        <button id="loadSampleBtn" class="btn-primary-pill" type="button">加载中英文示例</button>
+      </div>
+
+      <div id="contentArea" class="content-area hidden"></div>
+
+      <!-- 暂停时内联编辑笔记区 -->
+      <div id="editorArea" class="editor-area hidden">
+        <div class="editor-toolbar">
+          <span id="editorSyncHint" class="editor-hint">修改后将同步保存</span>
+          <div class="editor-actions">
+            <button id="cancelEditBtn" class="btn-ghost-pill" type="button">取消</button>
+            <button id="saveEditBtn" class="btn-primary-sm" type="button">保存同步</button>
+          </div>
+        </div>
+        <textarea id="editorTextarea" class="editor-textarea" spellcheck="false"></textarea>
+      </div>
+    </main>
+
+    <!-- 底部固定控制条（大拇指区） -->
+    <footer class="bottom-player">
+      <div class="transport-row">
+        <button id="prevBtn" class="ctrl-btn" type="button" disabled aria-label="上一句">⏮</button>
+        <button id="playPauseBtn" class="play-btn" type="button" disabled>
+          <span id="playPauseIcon">▶</span>
+          <span id="playPauseLabel">朗读</span>
+        </button>
+        <button id="stopBtn" class="ctrl-btn" type="button" disabled aria-label="停止">⏹</button>
+        <button id="nextBtn" class="ctrl-btn" type="button" disabled aria-label="下一句">⏭</button>
+      </div>
+
+      <div class="speed-row">
+        <span class="speed-label">语速 <strong id="speedValue">1.0x</strong></span>
+        <input id="speedRange" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
+        <div class="speed-chips">
+          <button type="button" class="chip" data-speed="0.8">0.8x</button>
+          <button type="button" class="chip active" data-speed="1.0">1.0x</button>
+          <button type="button" class="chip" data-speed="1.2">1.2x</button>
+          <button type="button" class="chip" data-speed="1.5">1.5x</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 底部抽屉遮罩 -->
+  <div id="sheetBackdrop" class="sheet-backdrop hidden"></div>
+
+  <!-- 1. 单词查词底部抽屉 -->
+  <section id="wordSheet" class="bottom-sheet hidden" aria-label="单词解析">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div class="word-title-wrap">
+        <button id="sheetWordSpeakBtn" class="word-speak-title" type="button">
+          <span id="sheetWord">word</span> 🔊
+        </button>
+        <span id="sheetPhonetic" class="sheet-phonetic"></span>
+        <span id="sheetSource" class="sheet-source"></span>
+      </div>
+      <button id="closeWordSheetBtn" class="sheet-close" type="button">✕</button>
+    </div>
+    <div id="sheetMeanings" class="sheet-meanings">正在查询有道词典...</div>
+    <div id="sheetExamples" class="sheet-examples"></div>
+  </section>
+
+  <!-- 2. 文档列表底部抽屉 -->
+  <section id="docsSheet" class="bottom-sheet tall-sheet hidden" aria-label="已保存文档">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div>
+        <h3>📚 已保存文档</h3>
+        <p class="sheet-sub">支持 .txt / .md / .docx；从「文件」App 导入的笔记修改后会同步写回原文件</p>
+      </div>
+      <button id="closeDocsSheetBtn" class="sheet-close" type="button">✕</button>
+    </div>
+    <div id="docsList" class="sheet-scroll-list"></div>
+  </section>
+
+  <!-- 3. 单词复习本底部抽屉 -->
+  <section id="vocabSheet" class="bottom-sheet tall-sheet hidden" aria-label="单词复习本">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div>
+        <h3>📖 缓存单词库（复习本）</h3>
+        <p class="sheet-sub">查过的词自动存本地，重复查不联网</p>
+      </div>
+      <button id="closeVocabSheetBtn" class="sheet-close" type="button">✕</button>
+    </div>
+    <div id="vocabList" class="sheet-scroll-list"></div>
+  </section>
+
+  <!-- 4. 音色设置底部抽屉 -->
+  <section id="settingsSheet" class="bottom-sheet hidden" aria-label="音色设置">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div>
+        <h3>⚙ 苹果语音设置</h3>
+        <p class="sheet-sub">优先自动匹配您已下载的增强/优质语音</p>
+      </div>
+      <button id="closeSettingsSheetBtn" class="sheet-close" type="button">✕</button>
+    </div>
+    <div class="settings-body">
+      <div class="setting-field">
+        <label for="zhVoiceSelect">中文语音</label>
+        <select id="zhVoiceSelect"></select>
+      </div>
+      <div class="setting-field">
+        <label for="enVoiceSelect">英文语音</label>
+        <select id="enVoiceSelect"></select>
+      </div>
+      <label class="setting-switch">
+        <span>暂停时轻触英文单词自动查词</span>
+        <input id="tapLookupToggle" type="checkbox" checked />
+      </label>
+    </div>
+  </section>
+
+  <!-- 5. 睡眠定时抽屉 -->
+  <section id="timerSheet" class="bottom-sheet hidden" aria-label="睡眠定时">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div>
+        <h3>🌙 睡眠定时停止</h3>
+        <p class="sheet-sub">到点自动停止朗读并保存进度，手机自动休眠</p>
+      </div>
+      <button id="closeTimerSheetBtn" class="sheet-close" type="button">✕</button>
+    </div>
+    <div class="timer-grid">
+      <button type="button" class="timer-option" data-minutes="0">关闭定时</button>
+      <button type="button" class="timer-option" data-minutes="10">10 分钟</button>
+      <button type="button" class="timer-option" data-minutes="20">20 分钟</button>
+      <button type="button" class="timer-option" data-minutes="30">30 分钟</button>
+      <button type="button" class="timer-option" data-minutes="45">45 分钟</button>
+      <button type="button" class="timer-option" data-minutes="60">60 分钟</button>
+    </div>
+  </section>
+
+  <!-- 6. 导出格式抽屉 -->
+  <section id="exportSheet" class="bottom-sheet hidden" aria-label="导出文档">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div>
+        <h3>📤 导出当前文档</h3>
+        <p class="sheet-sub">可分享到微信、iCloud、Word 或 Pages（Pages/Google Docs 请选 .docx）</p>
+      </div>
+      <button id="closeExportSheetBtn" class="sheet-close" type="button">✕</button>
+    </div>
+    <div class="export-grid">
+      <button type="button" class="export-option" data-format="docx">📘 导出 Word (.docx)</button>
+      <button type="button" class="export-option" data-format="txt">📄 导出纯文本 (.txt)</button>
+      <button type="button" class="export-option" data-format="md">📝 导出 Markdown (.md)</button>
+    </div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>
