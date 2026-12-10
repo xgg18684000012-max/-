@@ -20,6 +20,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = SpeechManager()
 
     private let synthesizer = AVSpeechSynthesizer()
+    private var keepAlivePlayer: AVAudioPlayer?
     private var sentences: [SentencePayload] = []
     private var currentDocName: String = ""
     private var currentSentenceIndex: Int = 0
@@ -38,14 +39,88 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     private override init() {
         super.init()
         synthesizer.delegate = self
+        synthesizer.usesApplicationAudioSession = true
         setupAudioSession()
         setupRemoteCommands()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
     }
 
     private func setupAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.allowBluetooth, .allowBluetoothA2DP])
-        try? session.setActive(true)
+        do {
+            // .playback 默认已支持蓝牙耳机输出；不能传 .allowBluetooth/.allowBluetoothA2DP（否则抛 OSStatus -50）
+            try session.setCategory(.playback, mode: .spokenAudio, options: [])
+            try session.setActive(true)
+        } catch {
+            try? session.setCategory(.playback)
+            try? session.setActive(true)
+        }
+    }
+
+    // 播放期间循环播放 1 秒纯静音 PCM，防止锁屏切句间隙被 iOS 挂起，并保活锁屏媒体控制卡片
+    private func startBackgroundKeepAlive() {
+        if let player = keepAlivePlayer {
+            if !player.isPlaying { player.play() }
+            return
+        }
+        let wavData = makeSilentWavData(durationSec: 1, sampleRate: 8000)
+        if let player = try? AVAudioPlayer(data: wavData) {
+            player.numberOfLoops = -1
+            player.volume = 1.0
+            player.prepareToPlay()
+            player.play()
+            keepAlivePlayer = player
+        }
+    }
+
+    private func stopBackgroundKeepAlive() {
+        keepAlivePlayer?.stop()
+    }
+
+    private func makeSilentWavData(durationSec: Int, sampleRate: UInt32) -> Data {
+        let numSamples = Int(sampleRate) * durationSec
+        let dataSize = UInt32(numSamples * 2) // 16-bit mono
+        let chunkSize = 36 + dataSize
+        var d = Data()
+        d.append(contentsOf: "RIFF".utf8)
+        var cs = chunkSize.littleEndian
+        d.append(Data(bytes: &cs, count: 4))
+        d.append(contentsOf: "WAVEfmt ".utf8)
+        var subchunk1: UInt32 = 16
+        d.append(Data(bytes: &subchunk1, count: 4))
+        var audioFmt: UInt16 = 1
+        d.append(Data(bytes: &audioFmt, count: 2))
+        var channels: UInt16 = 1
+        d.append(Data(bytes: &channels, count: 2))
+        var sr = sampleRate.littleEndian
+        d.append(Data(bytes: &sr, count: 4))
+        var byteRate = (sampleRate * 2).littleEndian
+        d.append(Data(bytes: &byteRate, count: 4))
+        var blockAlign: UInt16 = 2
+        d.append(Data(bytes: &blockAlign, count: 2))
+        var bitsPerSample: UInt16 = 16
+        d.append(Data(bytes: &bitsPerSample, count: 2))
+        d.append(contentsOf: "data".utf8)
+        var ds = dataSize.littleEndian
+        d.append(Data(bytes: &ds, count: 4))
+        d.append(Data(count: Int(dataSize))) // 全 0 静音采样
+        return d
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeVal) else {
+            return
+        }
+        if type == .began && status == "playing" {
+            pause()
+        }
     }
 
     private func setupRemoteCommands() {
@@ -146,6 +221,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     func playFrom(docName: String, index: Int, rate: Double, sentences: [SentencePayload]) {
         guard !sentences.isEmpty else { return }
         setupAudioSession()
+        startBackgroundKeepAlive()
         sessionToken += 1
         isSingleWordMode = false
         synthesizer.stopSpeaking(at: .immediate)
@@ -178,6 +254,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         sleepTimer = nil
         sessionToken += 1
         synthesizer.stopSpeaking(at: .immediate)
+        stopBackgroundKeepAlive()
         status = "idle"
         updateNowPlaying(isPlaying: false)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -187,6 +264,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     func pause() {
         sessionToken += 1
         synthesizer.stopSpeaking(at: .immediate)
+        stopBackgroundKeepAlive()
         status = "paused"
         updateNowPlaying(isPlaying: false)
         onStateChange?(status, currentSentenceIndex, false)
@@ -195,6 +273,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     func stop() {
         sessionToken += 1
         synthesizer.stopSpeaking(at: .immediate)
+        stopBackgroundKeepAlive()
         status = "idle"
         currentSentenceIndex = 0
         currentSegmentIndex = 0
@@ -249,7 +328,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func mapRate(_ userRate: Double) -> Float {
-        // AVSpeechUtteranceDefaultSpeechRate 约为 0.5
         let mapped = Float(0.5 * userRate)
         return max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, mapped))
     }

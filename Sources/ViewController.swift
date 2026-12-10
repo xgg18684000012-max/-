@@ -24,6 +24,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKNavigati
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
         webView.scrollView.bounces = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         view.addSubview(webView)
 
         SpeechManager.shared.onStateChange = { [weak self] status, currentIndex, sleepEnded in

@@ -11,10 +11,9 @@ targets:
       - path: Sources
       - path: Web
         type: folder
-    info:
-      path: Resources/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: Resources/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.bilingualreader.app
         PRODUCT_NAME: BilingualReader
         SWIFT_VERSION: "5.0"
