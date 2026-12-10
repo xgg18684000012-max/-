@@ -16,10 +16,11 @@ struct VoiceOption: Codable {
     let label: String
 }
 
-final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
+final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let shared = SpeechManager()
 
     private let synthesizer = AVSpeechSynthesizer()
+    private var edgeAudioPlayer: AVAudioPlayer?
     private var keepAlivePlayer: AVAudioPlayer?
     private var sentences: [SentencePayload] = []
     private var currentDocName: String = ""
@@ -31,8 +32,9 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     private var sessionToken: Int = 0
     private var sleepTimer: Timer?
 
-    private let zhVoiceKey = "selected_zh_voice_id"
-    private let enVoiceKey = "selected_en_voice_id"
+    // 使用 v2 key，升级后默认优先启用微软 Edge 神经网络语音，同时保留全部苹果本地语音可切换
+    private let zhVoiceKey = "selected_zh_voice_id_v2"
+    private let enVoiceKey = "selected_en_voice_id_v2"
 
     var onStateChange: ((_ status: String, _ currentIndex: Int, _ sleepEnded: Bool) -> Void)?
 
@@ -62,7 +64,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    // 播放期间循环播放 1 秒纯静音 PCM，防止锁屏切句间隙被 iOS 挂起，并保活锁屏媒体控制卡片
+    // 播放期间循环播放 1 秒纯静音 PCM，防止锁屏切句或网络请求间隙被 iOS 挂起，并保活锁屏媒体控制卡片
     private func startBackgroundKeepAlive() {
         if let player = keepAlivePlayer {
             if !player.isPlaying { player.play() }
@@ -80,6 +82,12 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     private func stopBackgroundKeepAlive() {
         keepAlivePlayer?.stop()
+    }
+
+    private func stopActiveSpeechOutputs() {
+        synthesizer.stopSpeaking(at: .immediate)
+        edgeAudioPlayer?.stop()
+        edgeAudioPlayer = nil
     }
 
     private func makeSilentWavData(durationSec: Int, sampleRate: UInt32) -> Data {
@@ -163,12 +171,12 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    // MARK: - 苹果系统语音列表（优先增强/优质版）
+    // MARK: - 语音列表（微软 Edge 真人感语音 + 苹果本地增强/优质语音）
 
     func getAvailableVoices() -> (zh: [VoiceOption], en: [VoiceOption], selectedZh: String, selectedEn: String) {
         let all = AVSpeechSynthesisVoice.speechVoices()
 
-        func sortVoices(_ list: [AVSpeechSynthesisVoice]) -> [AVSpeechSynthesisVoice] {
+        func sortAppleVoices(_ list: [AVSpeechSynthesisVoice]) -> [AVSpeechSynthesisVoice] {
             return list.sorted { a, b in
                 if a.quality.rawValue != b.quality.rawValue {
                     return a.quality.rawValue > b.quality.rawValue
@@ -177,7 +185,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
 
-        func toOptions(_ list: [AVSpeechSynthesisVoice]) -> [VoiceOption] {
+        func toAppleOptions(_ list: [AVSpeechSynthesisVoice]) -> [VoiceOption] {
             return list.map { v in
                 var tag = ""
                 if #available(iOS 16.0, *), v.quality == .premium {
@@ -185,20 +193,27 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
                 } else if v.quality == .enhanced {
                     tag = " · 增强"
                 }
-                return VoiceOption(id: v.identifier, label: "\(v.name) (\(v.language)\(tag))")
+                return VoiceOption(id: v.identifier, label: "苹果本地 · \(v.name) (\(v.language)\(tag))")
             }
         }
 
-        let zhList = sortVoices(all.filter { $0.language.lowercased().hasPrefix("zh") })
-        let enList = sortVoices(all.filter { $0.language.lowercased().hasPrefix("en") })
+        let appleZh = toAppleOptions(sortAppleVoices(all.filter { $0.language.lowercased().hasPrefix("zh") }))
+        let appleEn = toAppleOptions(sortAppleVoices(all.filter { $0.language.lowercased().hasPrefix("en") }))
+
+        let zhOptions = EdgeTTSService.zhVoices + appleZh
+        let enOptions = EdgeTTSService.enVoices + appleEn
 
         let savedZh = UserDefaults.standard.string(forKey: zhVoiceKey)
         let savedEn = UserDefaults.standard.string(forKey: enVoiceKey)
 
-        let selectedZh = (savedZh != nil && zhList.contains(where: { $0.identifier == savedZh })) ? savedZh! : (zhList.first?.identifier ?? "")
-        let selectedEn = (savedEn != nil && enList.contains(where: { $0.identifier == savedEn })) ? savedEn! : (enList.first?.identifier ?? "")
+        let selectedZh = (savedZh != nil && zhOptions.contains(where: { $0.id == savedZh }))
+            ? savedZh!
+            : EdgeTTSService.defaultZhVoiceId
+        let selectedEn = (savedEn != nil && enOptions.contains(where: { $0.id == savedEn }))
+            ? savedEn!
+            : EdgeTTSService.defaultEnVoiceId
 
-        return (toOptions(zhList), toOptions(enList), selectedZh, selectedEn)
+        return (zhOptions, enOptions, selectedZh, selectedEn)
     }
 
     func setVoices(zhId: String, enId: String) {
@@ -224,7 +239,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         startBackgroundKeepAlive()
         sessionToken += 1
         isSingleWordMode = false
-        synthesizer.stopSpeaking(at: .immediate)
+        stopActiveSpeechOutputs()
 
         self.currentDocName = docName
         self.sentences = sentences
@@ -253,7 +268,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         sleepTimer?.invalidate()
         sleepTimer = nil
         sessionToken += 1
-        synthesizer.stopSpeaking(at: .immediate)
+        stopActiveSpeechOutputs()
         stopBackgroundKeepAlive()
         status = "idle"
         updateNowPlaying(isPlaying: false)
@@ -263,7 +278,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func pause() {
         sessionToken += 1
-        synthesizer.stopSpeaking(at: .immediate)
+        stopActiveSpeechOutputs()
         stopBackgroundKeepAlive()
         status = "paused"
         updateNowPlaying(isPlaying: false)
@@ -272,7 +287,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
 
     func stop() {
         sessionToken += 1
-        synthesizer.stopSpeaking(at: .immediate)
+        stopActiveSpeechOutputs()
         stopBackgroundKeepAlive()
         status = "idle"
         currentSentenceIndex = 0
@@ -284,13 +299,24 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     func speakSingleWord(_ word: String, rate: Double) {
         setupAudioSession()
         sessionToken += 1
+        let myToken = sessionToken
         isSingleWordMode = true
-        synthesizer.stopSpeaking(at: .immediate)
+        stopActiveSpeechOutputs()
 
-        let utterance = AVSpeechUtterance(string: word)
-        utterance.voice = resolveVoice(lang: "en")
-        utterance.rate = mapRate(rate)
-        synthesizer.speak(utterance)
+        let voiceId = selectedVoiceId(for: "en")
+        if EdgeTTSService.isEdgeVoice(voiceId) {
+            EdgeTTSService.shared.synthesize(text: word, voiceId: voiceId, rate: rate) { [weak self] mp3Data in
+                DispatchQueue.main.async {
+                    guard let self = self, self.sessionToken == myToken else { return }
+                    if let data = mp3Data, self.playEdgeAudioData(data) {
+                        return
+                    }
+                    self.speakWithAppleSynthesizer(text: word, lang: "en", rate: rate)
+                }
+            }
+        } else {
+            speakWithAppleSynthesizer(text: word, lang: "en", rate: rate)
+        }
     }
 
     private func speakCurrentSegment() {
@@ -312,17 +338,86 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         }
 
         let seg = segments[currentSegmentIndex]
-        let utterance = AVSpeechUtterance(string: seg.text)
-        utterance.voice = resolveVoice(lang: seg.lang)
+        let voiceId = selectedVoiceId(for: seg.lang)
+        let myToken = sessionToken
+
+        if EdgeTTSService.isEdgeVoice(voiceId) {
+            prefetchNextSegment()
+            EdgeTTSService.shared.synthesize(text: seg.text, voiceId: voiceId, rate: rate) { [weak self] mp3Data in
+                DispatchQueue.main.async {
+                    guard let self = self, self.sessionToken == myToken, self.status == "playing" else { return }
+                    if let data = mp3Data, self.playEdgeAudioData(data) {
+                        return
+                    }
+                    // 网络不可用或超时，自动无缝回退苹果本地语音，不中断朗读
+                    self.speakWithAppleSynthesizer(text: seg.text, lang: seg.lang, rate: self.rate)
+                }
+            }
+        } else {
+            speakWithAppleSynthesizer(text: seg.text, lang: seg.lang, rate: rate)
+        }
+    }
+
+    private func prefetchNextSegment() {
+        var nextSentIdx = currentSentenceIndex
+        var nextSegIdx = currentSegmentIndex + 1
+
+        if nextSentIdx < sentences.count {
+            let currSegs = sentences[nextSentIdx].segments
+            if nextSegIdx >= currSegs.count {
+                nextSentIdx += 1
+                nextSegIdx = 0
+            }
+        }
+
+        guard nextSentIdx < sentences.count else { return }
+        let nextSegs = sentences[nextSentIdx].segments
+        guard nextSegIdx < nextSegs.count else { return }
+
+        let nextSeg = nextSegs[nextSegIdx]
+        let nextVoiceId = selectedVoiceId(for: nextSeg.lang)
+        if EdgeTTSService.isEdgeVoice(nextVoiceId) {
+            EdgeTTSService.shared.prefetch(text: nextSeg.text, voiceId: nextVoiceId, rate: rate)
+        }
+    }
+
+    private func playEdgeAudioData(_ data: Data) -> Bool {
+        do {
+            let player = try AVAudioPlayer(data: data)
+            player.delegate = self
+            player.prepareToPlay()
+            edgeAudioPlayer = player
+            return player.play()
+        } catch {
+            edgeAudioPlayer = nil
+            return false
+        }
+    }
+
+    private func speakWithAppleSynthesizer(text: String, lang: String, rate: Double) {
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = resolveAppleVoice(lang: lang)
         utterance.rate = mapRate(rate)
         synthesizer.speak(utterance)
     }
 
-    private func resolveVoice(lang: String) -> AVSpeechSynthesisVoice? {
+    private func selectedVoiceId(for lang: String) -> String {
         let voices = getAvailableVoices()
-        let id = lang == "zh" ? voices.selectedZh : voices.selectedEn
-        if !id.isEmpty, let matched = AVSpeechSynthesisVoice(identifier: id) {
+        return lang == "zh" ? voices.selectedZh : voices.selectedEn
+    }
+
+    private func resolveAppleVoice(lang: String) -> AVSpeechSynthesisVoice? {
+        let id = selectedVoiceId(for: lang)
+        if !id.isEmpty, !EdgeTTSService.isEdgeVoice(id), let matched = AVSpeechSynthesisVoice(identifier: id) {
             return matched
+        }
+        // 回退时优先选用已下载的苹果优质/增强版语音
+        let prefix = lang == "zh" ? "zh" : "en"
+        let candidates = AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.lowercased().hasPrefix(prefix) }
+            .sorted { $0.quality.rawValue > $1.quality.rawValue }
+        if let best = candidates.first {
+            return best
         }
         return AVSpeechSynthesisVoice(language: lang == "zh" ? "zh-CN" : "en-US")
     }
@@ -341,15 +436,8 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
         ]
     }
 
-    // MARK: - AVSpeechSynthesizerDelegate
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        if isSingleWordMode {
-            isSingleWordMode = false
-            return
-        }
-        guard status == "playing" else { return }
-
+    private func advanceToNextSegment() {
+        guard status == "playing", currentSentenceIndex < sentences.count else { return }
         let segments = sentences[currentSentenceIndex].segments
         if currentSegmentIndex + 1 < segments.count {
             currentSegmentIndex += 1
@@ -358,5 +446,37 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
             currentSegmentIndex = 0
         }
         speakCurrentSegment()
+    }
+
+    // MARK: - AVAudioPlayerDelegate (Edge-TTS 播放完成)
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard player === edgeAudioPlayer else { return }
+        edgeAudioPlayer = nil
+        if isSingleWordMode {
+            isSingleWordMode = false
+            return
+        }
+        advanceToNextSegment()
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        guard player === edgeAudioPlayer else { return }
+        edgeAudioPlayer = nil
+        if isSingleWordMode {
+            isSingleWordMode = false
+            return
+        }
+        advanceToNextSegment()
+    }
+
+    // MARK: - AVSpeechSynthesizerDelegate (苹果本地语音播放完成)
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        if isSingleWordMode {
+            isSingleWordMode = false
+            return
+        }
+        advanceToNextSegment()
     }
 }

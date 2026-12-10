@@ -954,7 +954,15 @@ Before going to sleep, you can also set a 10 to 60 minute sleep timer so it stop
   if (hasNativeBridge) {
     callNative('init');
   } else {
-    populateVoices(zhVoiceSelect, [{ id: 'preview-zh', label: 'Tingting（增强版 · 预览）' }], 'preview-zh');
-    populateVoices(enVoiceSelect, [{ id: 'preview-en', label: 'Samantha（增强版 · 预览）' }], 'preview-en');
+    populateVoices(zhVoiceSelect, [
+      { id: 'edge:zh-CN-XiaoxiaoNeural', label: '✨ Edge 晓晓（温暖自然女声 · 推荐）' },
+      { id: 'edge:zh-CN-YunxiNeural', label: '✨ Edge 云希（阳光自然男声）' },
+      { id: 'preview-zh', label: '苹果本地 · Tingting（增强版 · 预览）' },
+    ], 'edge:zh-CN-XiaoxiaoNeural');
+    populateVoices(enVoiceSelect, [
+      { id: 'edge:en-US-EmmaMultilingualNeural', label: '✨ Edge Emma（美式自然女声 · 推荐）' },
+      { id: 'edge:en-US-AndrewMultilingualNeural', label: '✨ Edge Andrew（美式自然男声）' },
+      { id: 'preview-en', label: '苹果本地 · Samantha（增强版 · 预览）' },
+    ], 'edge:en-US-EmmaMultilingualNeural');
   }
 })();
